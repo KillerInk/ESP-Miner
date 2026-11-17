@@ -240,6 +240,12 @@ void POWER_MANAGEMENT_task(void * pvParameters)
                 // Frequency reduction will now be applied by normal power management loop
                 nvs_config_set_bool(NVS_CONFIG_OVERHEAT_MODE, false);
                 ESP_LOGI(TAG, "Resuming normal operation. Reduced frequency (%.0f MHz) will be applied automatically.", reduced_asic_frequency);
+
+                /* P12: the safe-mode path restarted at reduced V/F, so any
+                 * previously converged point is invalid. Reset the tuner to
+                 * SLEEP from the new (reduced) NVS values and clear the
+                 * convergence flag — it will re-tune when (re)enabled. */
+                auto_tune_reset_state();
             }
         }
 

@@ -1822,6 +1822,8 @@ esp_err_t GET_autotune_info(httpd_req_t * req)
         return ESP_OK;
     }
 
+    GlobalState * GLOBAL_STATE = (GlobalState *) httpd_get_global_user_ctx(req->handle);
+
     cJSON *root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, nvs_config_get_settings(NVS_CONFIG_KEY_POWER_LIMIT)->nvs_key_name, AUTO_TUNE.power_limit);
     cJSON_AddNumberToObject(root, nvs_config_get_settings(NVS_CONFIG_KEY_FAN_LIMIT)->nvs_key_name, AUTO_TUNE.fan_limit);
@@ -1832,6 +1834,16 @@ esp_err_t GET_autotune_info(httpd_req_t * req)
     cJSON_AddNumberToObject(root, nvs_config_get_settings(NVS_CONFIG_KEY_OVERSHOT_POWER_LIMIT)->nvs_key_name, AUTO_TUNE.overshot_power_limit);
     cJSON_AddNumberToObject(root, nvs_config_get_settings(NVS_CONFIG_KEY_OVERSHOT_FAN_LIMIT)->nvs_key_name, AUTO_TUNE.overshot_fanspeed);
     cJSON_AddNumberToObject(root, nvs_config_get_settings(NVS_CONFIG_KEY_MAX_TEMP_VR)->nvs_key_name, AUTO_TUNE.max_temp_vr);
+    cJSON_AddBoolToObject(root, nvs_config_get_settings(NVS_CONFIG_KEY_AUTO_TUNE_MODE)->nvs_key_name, AUTO_TUNE.tune_mode_efficiency);
+
+    /* Live tuning status (state machine in auto_tune_decide.c) */
+    cJSON_AddStringToObject(root, "autotunePhase", tune_state_name(AUTO_TUNE.tune.state));
+    cJSON_AddNumberToObject(root, "autotuneStepVolt", AUTO_TUNE.tune.voltage_step);
+    cJSON_AddNumberToObject(root, "autotuneStepFreq", AUTO_TUNE.tune.frequency_step);
+    cJSON_AddBoolToObject(root, "autotuneConverged", AUTO_TUNE.tune.state == TUNE_STATE_CONVERGED);
+    if (GLOBAL_STATE) {
+        cJSON_AddNumberToObject(root, "autotuneErrorPct", GLOBAL_STATE->SYSTEM_MODULE.error_percentage);
+    }
 
     const char *response = cJSON_Print(root);
     httpd_resp_sendstr(req, response);
@@ -1885,10 +1897,12 @@ esp_err_t POST_autotune_update(httpd_req_t * req)
     if ((item = cJSON_GetObjectItem(root, nvs_config_get_settings(NVS_CONFIG_KEY_MAX_VOLTAGE_ASIC)->nvs_key_name)) && cJSON_IsNumber(item)) {
         AUTO_TUNE.max_voltage_asic = item->valuedouble;
         nvs_config_set_u16(NVS_CONFIG_KEY_MAX_VOLTAGE_ASIC, (uint16_t)AUTO_TUNE.max_voltage_asic);
+        AUTO_TUNE.tune.max_voltage = AUTO_TUNE.max_voltage_asic;
     }
     if ((item = cJSON_GetObjectItem(root, nvs_config_get_settings(NVS_CONFIG_KEY_MAX_FREQUENCY_ASIC)->nvs_key_name)) && cJSON_IsNumber(item)) {
         AUTO_TUNE.max_frequency_asic = item->valuedouble;
         nvs_config_set_u16(NVS_CONFIG_KEY_MAX_FREQUENCY_ASIC, (uint16_t)AUTO_TUNE.max_frequency_asic);
+        AUTO_TUNE.tune.max_frequency = AUTO_TUNE.max_frequency_asic;
     }
     if ((item = cJSON_GetObjectItem(root, nvs_config_get_settings(NVS_CONFIG_KEY_MAX_TEMP_ASIC)->nvs_key_name)) && cJSON_IsNumber(item)) {
         AUTO_TUNE.max_temp_asic = item->valuedouble;
@@ -1910,9 +1924,35 @@ esp_err_t POST_autotune_update(httpd_req_t * req)
         AUTO_TUNE.max_temp_vr = (uint16_t)item->valueint;
         nvs_config_set_u16(NVS_CONFIG_KEY_MAX_TEMP_VR, (uint16_t)AUTO_TUNE.max_temp_vr);
     }
+    if ((item = cJSON_GetObjectItem(root, nvs_config_get_settings(NVS_CONFIG_KEY_AUTO_TUNE_MODE)->nvs_key_name)) && (cJSON_IsBool(item) || cJSON_IsNumber(item))) {
+        bool new_mode = (item->valueint != 0);
+        if (new_mode != AUTO_TUNE.tune_mode_efficiency) {
+            /* The optimized metric changes meaning (hashrate vs hashrate/watt),
+             * so the in-flight state (best point, steps) is invalid: re-tune. */
+            AUTO_TUNE.tune_mode_efficiency = new_mode;
+            nvs_config_set_bool(NVS_CONFIG_KEY_AUTO_TUNE_MODE, new_mode);
+            auto_tune_reset_state();
+        }
+    }
 
     cJSON_Delete(root);
     httpd_resp_send_chunk(req, NULL, 0);
+    return ESP_OK;
+}
+
+esp_err_t POST_autotune_reset(httpd_req_t * req)
+{
+    if (is_network_allowed(req) != ESP_OK) {
+        return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
+    }
+    if (set_cors_headers(req) != ESP_OK) {
+        httpd_resp_send_500(req);
+        return ESP_OK;
+    }
+    /* Clear the convergence flag and re-tune from the current V/F values */
+    auto_tune_reset_state();
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, "{\"ok\":true}");
     return ESP_OK;
 }
 
@@ -1947,6 +1987,7 @@ esp_err_t start_rest_server(GlobalState * GLOBAL_STATE)
         { .uri = "/api/system/resume",             .method = HTTP_POST,    .handler = POST_mining_resume },
         { .uri = "/api/system/autotune",           .method = HTTP_GET,     .handler = GET_autotune_info },
         { .uri = "/api/system/autotune",           .method = HTTP_POST,    .handler = POST_autotune_update },
+        { .uri = "/api/system/autotune/reset",     .method = HTTP_POST,    .handler = POST_autotune_reset },
 
         // Theme configuration
         { .uri = "/api/theme",                     .method = HTTP_GET,     .handler = theme_get_handler },

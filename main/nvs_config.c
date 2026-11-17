@@ -139,6 +139,8 @@ static Settings settings[NVS_CONFIG_COUNT] = {
     [NVS_CONFIG_TPS546_SYNC_CONFIG]                    = {.nvs_key_name = "tps546_sync",    .type = TYPE_U16},
     [NVS_CONFIG_TPS546_FREQUENCY]                      = {.nvs_key_name = "tps546_freq",    .type = TYPE_U16},
     [NVS_CONFIG_NOMINAL_VOLTAGE]                       = {.nvs_key_name = "nominal_voltage", .type = TYPE_U16},
+    [NVS_CONFIG_KEY_AUTO_TUNE_COMPLETE]                = {.nvs_key_name = "tune_complete",   .type = TYPE_BOOL,  .default_value = {.b   = false}},
+    [NVS_CONFIG_KEY_AUTO_TUNE_MODE]                    = {.nvs_key_name = "tune_mode",       .type = TYPE_BOOL,  .default_value = {.b   = false}},
 };
 
 Settings *nvs_config_get_settings(NvsConfigKey key)
